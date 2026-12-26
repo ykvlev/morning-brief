@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="282" viewBox="0 0 1040 282">
+<rect width="1040" height="282" rx="18" fill="#103b34"/>
+<g font-family="Arial,sans-serif" fill="#ecf8ed">
+<g font-size="15" fill="#cff28f" font-weight="bold" letter-spacing="2">
+<text x="34" y="46">01 / CSV</text><text x="278" y="46">02 / PYTHON</text>
+<text x="531" y="46">03 / ВЫБОР</text><text x="800" y="46">04 / РЕЗУЛЬТАТ</text></g>
+<path d="M37 84H960" stroke="#71938a" stroke-width="2"/>
+<g fill="#cff28f"><circle cx="39" cy="84" r="7"/><circle cx="283" cy="84" r="7"/><circle cx="536" cy="84" r="7"/><circle cx="805" cy="84" r="7"/></g>
+<g font-size="23" font-weight="bold"><text x="34" y="132">Выгрузка</text><text x="278" y="132">Расчёт</text><text x="531" y="132">Что проверить</text><text x="800" y="132">Сводка</text></g>
+<g font-size="18"><text x="34" y="166">12 товаров × 3 дня</text><text x="34" y="193">Ручной запуск</text>
+<text x="278" y="166">Проверка строк</text><text x="278" y="193">Сигналы и приоритет</text>
+<text x="531" y="166">Правила или Ollama</text><text x="531" y="193">Одно действие на SKU</text>
+<text x="800" y="166">HTML на диске</text><text x="800" y="193">Telegram по --send</text></g>
+<path d="M34 219H1006" stroke="#497067"/>
+<text x="34" y="253" font-size="16" fill="#c5dad5">Ошибка в CSV → остановка до отправки</text><text x="531" y="253" font-size="16" fill="#c5dad5">Ошибка модели → выбор по правилам</text></g></svg>
