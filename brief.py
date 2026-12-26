@@ -116,7 +116,7 @@ def compose(day, items, model=None):
     for n, i in enumerate(flagged):
         i['action'] = ACTIONS[i['main']][picks[n] if n < 5 else 0]
         if n < 5:
-            facts = ', '.join(i['signals'].values())
+            facts = ', '.join(i['signals'].values()).rstrip('.')
             lines.append(f"{n+1}. {i['name']} · {i['sku']} — {facts}.\n→ {i['action']}")
     if len(flagged) > 5:
         lines.append(f'Ещё {len(flagged)-5} поз. в локальном отчёте.')
