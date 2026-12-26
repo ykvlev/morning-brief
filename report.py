@@ -31,7 +31,7 @@ def detail(i, days):
     <p>Заказы по дням &nbsp; {history}</p>
     <p>ДРР &nbsp; {i['ads']} ₽ / {i['revenue']} ₽ → {ratio}<br>
     Запас &nbsp; {i['stock']} шт. при {mean(q):.2f} шт./день → {cover}</p>
-    <p>{facts}</p><p><b>{i.get('action','Пороговые значения не нарушены.')}</b></p></details>"""
+    <p>{facts}</p>{"<p>Гипотеза ИИ · "+escape(i["why"])+".</p>" if i.get("why") else ""}<p><b>{escape(i.get('action','Пороговые значения не нарушены.'))}</b></p></details>"""
 
 
 def render(days, items, text, mode):
@@ -50,5 +50,5 @@ def render(days, items, text, mode):
     <div>Проверить<strong>{count} из {len(items)}</strong></div></nav>
     <section><article><h2>Расчёты по товарам</h2><p>Нажмите на товар, чтобы проверить цифры.</p>
     {cards}</article><aside><b>Текст для Telegram</b><pre>{escape(text)}</pre></aside></section>
-    <footer>Выбор действий · {mode} &nbsp; / &nbsp; ДРР — доля рекламных расходов в выручке.</footer>
+    <footer>Выбор действий · {escape(mode)} &nbsp; / &nbsp; ДРР — доля рекламных расходов в выручке.</footer>
     </html>"""

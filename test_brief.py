@@ -63,12 +63,60 @@ class Checks(unittest.TestCase):
         post.side_effect = TimeoutError
         self.assertEqual(b.compose(self.days[-1], self.items, 'local')[0], self.text)
 
+    def example(self):
+        return dict(focus='Сначала сверьте наличие и расходы на рекламу', items={
+            'p1': dict(rank=4, why='Дефицит мог ограничить продажи',
+                       action='Сверить время последней продажи с остатком на складе'),
+            'p2': dict(rank=2, why='Заказы могли попасть в отчёт с задержкой',
+                       action='Проверить время обновления отчёта'),
+            'p3': dict(rank=1, why='Реклама может ускорить исчерпание запаса',
+                       action='Уточнить срок поставки и остаток в резерве'),
+            'p4': dict(rank=3, why='Карточка могла потерять видимость',
+                       action='Сопоставить показы карточки и заказы')})
+
+    def simulate(self, data):
+        with patch('brief.post', return_value={'message':{'content':json.dumps(data)}}):
+            return b.compose(self.days[-1], self.items, 'local')
+
+    def test_analysis(self):
+        result, mode = self.simulate(self.example())
+        self.assertIn('принято 4/4', mode)
+        self.assertIn('Сначала сверьте', result)
+        self.assertEqual(result.count('Гипотеза'), 4)
+        self.assertEqual([x['sku'] for x in self.items[:4]], ['LAMP','MUG','VASE','TOWEL'])
+        for line in self.text.splitlines():
+            if line[:1].isdigit():
+                self.assertIn(line[3:], result)
+        self.assertIn('Дефицит мог', b.render(self.days, self.items, result, mode))
+        self.assertEqual(b.compose(self.days[-1], self.items)[0], self.text)
+
+    def test_partial_fallback(self):
+        for bad in ['Заказать ещё 400 штук', 'Повысить ставки', '<script>', 'Сверить цену',
+                    'Проверить склад и отключить рекламу', None]:
+            data = self.example()
+            data['items']['p1']['action'] = bad
+            data['focus'] = 'Прибыль 999 ₽'
+            result, mode = self.simulate(data)
+            self.assertIn('принято 3/4', mode)
+            self.assertIn('Сверить склад', result)
+            self.assertNotIn('999', result)
+            self.assertNotIn('Дефицит мог', result)
+
+    def test_wrong_products(self):
+        data = self.example()
+        data['items']['p6'] = data['items'].pop('p2')
+        self.assertEqual(self.simulate(data)[0], self.text)
+
+    def test_invalid_priorities(self):
+        for rank in [True, -1, 5, '2']:
+            data = self.example()
+            data['items']['p1']['rank'] = rank
+            self.assertIn('принято 3/4', self.simulate(data)[1])
+
     @patch('brief.post')
-    def test_model_can_only_select(self, post):
-        post.return_value = {'message': {'content': '{"choices":[1,0,0,0]}'}}
-        result, mode = b.compose(self.days[-1], self.items, 'local')
-        self.assertEqual(mode, 'Ollama')
-        self.assertEqual(result, self.text.replace(*b.ACTIONS['empty']))
+    def test_no_model_call_without_alerts(self, post):
+        b.compose(self.days[-1], self.items[4:], 'local')
+        post.assert_not_called()
 
     @patch.dict('os.environ', {'TELEGRAM_CHAT_ID':'', 'TELEGRAM_BOT_TOKEN':''})
     @patch('brief.getpass', return_value='1:test')

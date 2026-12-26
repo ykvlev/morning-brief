@@ -18,11 +18,11 @@ from report import render
 ROOT = Path(__file__).resolve().parent
 LIMIT, COVER, DROP, MIN_BASE = 15, 7, 30, 5
 ACTIONS = {
-    'empty': ['Сверить склад и срок поставки.', 'Проверить наличие на других складах.'],
-    'waste': ['Сверить атрибуцию заказов и ставки.', 'Проверить задержку отчёта и клики.'],
-    'low': ['Уточнить дату поставки.', 'Проверить резерв и товар в пути.'],
-    'ads': ['Сравнить ставки с маржой товара.', 'Проверить расходы по запросам.'],
-    'drop': ['Сверить цену и показы карточки.', 'Проверить видимость и конверсию.'],
+    'empty': 'Сверить склад и срок поставки.',
+    'waste': 'Сверить атрибуцию заказов и ставки.',
+    'low': 'Уточнить дату поставки.',
+    'ads': 'Сравнить ставки с маржой товара.',
+    'drop': 'Сверить цену и показы карточки.',
 }
 
 
@@ -88,38 +88,102 @@ def post(url, payload, timeout=12):
         return json.load(response)
 
 
-def choose(items, model):
-    """Модель видит только факты и два допустимых действия на позицию."""
-    fallback = [0] * len(items)
-    if not model or not items:
-        return fallback, 'Правила'
-    cases = [dict(facts=list(i['signals'].values()), actions=ACTIONS[i['main']]) for i in items]
-    prompt = (ROOT / 'prompt.txt').read_text(encoding='utf8')
+def schema(keys):
+    """Фиксированные ключи связывают объяснение с исходной строкой."""
+    def obj(fields):
+        return dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
+    phrase = dict(type='string', maxLength=120)
+    decision = obj(dict(rank=dict(type='integer', minimum=1, maximum=len(keys)),
+                        why=phrase, action=phrase))
+    return obj(dict(focus=phrase, items=obj({k: decision for k in keys})))
+
+
+def phrase(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[А-Яа-яЁё ,.—–«»?!-]{6,120}', value):
+        return ''
+    if re.search(r'убыт|гарант|точно|отключ|останов|повыс|увелич|сниз|изменить|закупи|закажи|'
+                 r'парол|токен|перевести|удалить|миллион|тысяч|процент', value, re.I):
+        return ''
+    return value.strip(' .!?') if len(re.findall('[А-Яа-яЁё]+', value)) >= 2 else ''
+
+
+TOPICS = {
+    'empty': r'склад|остат|налич|доступ|постав|запас|товар|дефицит',
+    'low': r'склад|остат|налич|постав|запас|резерв|пополн|пути|товар|дефицит',
+    'waste': r'заказ|учёт|учет|реклам|отч[её]т|атрибуц|выруч|клик|расход|продаж',
+    'ads': r'реклам|расход|ставк|запрос|марж|клик|кампан|дрр',
+    'drop': r'цен|показ|карточ|выдач|видим|конвер|заказ|трафик|спрос|продаж',
+}
+
+
+def advise(items, model):
+    top = [i for i in items if i['main']][:5]
+    if not model or not top:
+        return '', 'Правила'
+    cases = {f'p{n}': item for n, item in enumerate(top, 1)}
+    context = {'выручка магазина': sum(i['revenue'] for i in items),
+               'реклама магазина': sum(i['ads'] for i in items),
+               'всего товаров': len(items),
+               'к проверке': sum(bool(i['main']) for i in items)}
+    for key, i in cases.items():
+        context[key] = {'сигналы': list(i['signals'].values()), 'заказы': i['orders'],
+                        'остаток': i['stock'], 'выручка': i['revenue'], 'реклама': i['ads']}
     try:
-        result = post('http://127.0.0.1:11434/api/chat', {
-            'model': model, 'stream': False, 'format': 'json', 'options': {'temperature': 0},
+        prompt = (ROOT / 'prompt.txt').read_text(encoding='utf8')
+        response = post('http://127.0.0.1:11434/api/chat', {
+            'model': model, 'stream': False, 'format': schema(cases),
+            'options': {'temperature': 0, 'num_predict': 900},
             'messages': [{'role': 'system', 'content': prompt},
-                         {'role': 'user', 'content': json.dumps(cases, ensure_ascii=False)}]
-        }, 20)
-        data = json.loads(result['message']['content'])
-        picks = data['choices']
-        if (set(data) == {'choices'} and isinstance(picks, list) and len(picks) == len(items)
-                and all(type(x) is int and x in (0, 1) for x in picks)):
-            return picks, 'Ollama'
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
-    return fallback, 'Правила · ответ Ollama недоступен или отклонён'
+                         {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
+        }, 120)
+        data = json.loads(response['message']['content'])
+        rows = data['items']
+        if (set(data) != {'focus', 'items'} or not isinstance(rows, dict)
+                or rows.keys() != cases.keys()):
+            raise ValueError
+        focus = phrase(data['focus'])
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return '', 'Правила · ответ Ollama недоступен или отклонён'
+
+    accepted = 0
+    for key, item in cases.items():
+        row = rows[key]
+        if not isinstance(row, dict) or set(row) != {'rank', 'why', 'action'}:
+            continue
+        rank, why, action = row['rank'], phrase(row['why']), phrase(row['action'])
+        if type(rank) != int or not 1 <= rank <= len(top):
+            continue
+        if not why or not action or not re.search(TOPICS[item['main']], action, re.I):
+            continue
+        if not re.match(r'^(провер|свер|сравн|уточн|оцен|посмотр|сопостав|изуч|проанализ|выясн|прослед|запрос)', action, re.I):
+            continue
+        item.update(rank=rank, why=why, action=action+'.')
+        accepted += 1
+    if not accepted:
+        return '', 'Правила · рекомендации Ollama не прошли проверку'
+    return focus, f'Ollama · {model} · принято {accepted}/{len(top)}'
 
 
 def compose(day, items, model=None):
+    items.sort(key=priority)
     flagged = [i for i in items if i['main']]
-    picks, mode = choose(flagged[:5], model)
-    lines = [f'Магазин · {day:%d.%m.%Y}   |   Проверить {len(flagged)} из {len(items)}']
-    for n, i in enumerate(flagged):
-        i['action'] = ACTIONS[i['main']][picks[n] if n < 5 else 0]
-        if n < 5:
-            facts = ', '.join(i['signals'].values()).rstrip('.')
-            lines.append(f"{n+1}. {i['name']} · {i['sku']} — {facts}.\n→ {i['action']}")
+    for n, item in enumerate(flagged, 1):
+        item.update(rank=n, why='', action=ACTIONS[item['main']])
+    focus, mode = advise(items, model)
+    # Отсутствие товара всегда срочнее остальных сигналов. При равенстве сохраняем порядок.
+    flagged[:5] = sorted(flagged[:5], key=lambda i: (i['main'] != 'empty', i['rank']))
+    items[:] = flagged + [i for i in items if not i['main']]
+    rev = sum(i['revenue'] for i in items)
+    ads = sum(i['ads'] for i in items)
+    ratio = f'{100*ads/rev:.1f}%' if rev else 'нет выручки'
+    lines = [f'Магазин · {day:%d.%m.%Y}   |   Проверить {len(flagged)} из {len(items)}'
+             f'\nВыручка {rev} ₽ · Реклама {ads} ₽ · ДРР {ratio}']
+    if mode.startswith('Ollama'):
+        lines.append('Разбор ИИ' + (f' · {focus}.' if focus else ''))
+    for n, i in enumerate(flagged[:5], 1):
+        facts = ', '.join(i['signals'].values()).rstrip('.')
+        why = f"\nГипотеза · {i['why']}." if i['why'] else ''
+        lines.append(f"{n}. {i['name']} · {i['sku']} — {facts}.{why}\n→ {i['action']}")
     if len(flagged) > 5:
         lines.append(f'Ещё {len(flagged)-5} поз. в локальном отчёте.')
     if not flagged:
@@ -177,7 +241,6 @@ def main():
     parser.add_argument('--model', help='Имя локальной модели Ollama')
     args = parser.parse_args()
     days, items = load(args.csv)
-    items.sort(key=priority)
     text, mode = compose(days[-1], items, args.model)
     out = ROOT/'reports'
     out.mkdir(exist_ok=True)
