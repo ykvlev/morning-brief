@@ -31,7 +31,7 @@ def detail(i, days):
     <p>Заказы по дням &nbsp; {history}</p>
     <p>ДРР &nbsp; {i['ads']} ₽ / {i['revenue']} ₽ → {ratio}<br>
     Запас &nbsp; {i['stock']} шт. при {mean(q):.2f} шт./день → {cover}</p>
-    <p>{facts}</p>{"<p>Гипотеза ИИ · "+escape(i["why"])+".</p>" if i.get("why") else ""}<p><b>{escape(i.get('action','Пороговые значения не нарушены.'))}</b></p></details>"""
+    <p>{facts}</p>{"<p>"+("Гипотеза ИИ" if i["ai"] else "Гипотеза по правилам")+" · "+escape(i["why"])+".</p>" if i.get("why") else ""}<p><b>{escape(i.get('action','Пороговые значения не нарушены.'))}</b></p></details>"""
 
 
 def render(days, items, text, mode):

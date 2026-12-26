@@ -88,45 +88,105 @@ def post(url, payload, timeout=12):
         return json.load(response)
 
 
-def schema(keys):
-    """Фиксированные ключи связывают объяснение с исходной строкой."""
+# У каждой группы свой набор проверяемых гипотез и своя тема действия.
+# Первая гипотеза и базовое действие используются при отказе модели.
+RISKS = {
+    'empty': (
+        'Нулевой остаток может ограничить новые заказы',
+        'Товар может быть доступен на другом складе'),
+    'waste': (
+        'Заказы могли попасть в отчёт с задержкой',
+        'Переходы по рекламе могли не привести к покупкам'),
+    'low': (
+        'Запаса может не хватить до следующей поставки',
+        'Часть остатка может быть в резерве'),
+    'ads': (
+        'Расходы на продвижение могут снижать маржу',
+        'Часть запросов может приводить дорогие клики'),
+    'drop': (
+        'Карточка могла получить меньше показов',
+        'Покупатели могли реже оформлять заказ после просмотра'),
+}
+TOPICS = {
+    'empty': r'склад|остат|налич|доступ|постав|запас|пополн',
+    'low': r'постав|запас|резерв|пополн|пути|отгруз|прибыт',
+    'waste': r'уч[её]т|отч[её]т|атрибуц|клик|реклам|задерж|конвер|переход',
+    'ads': r'реклам|расход|ставк|запрос|марж|клик|кампан|дрр',
+    'drop': r'цен|показ|карточ|выдач|видим|конвер|трафик|спрос|просмотр',
+}
+TASKS = {'empty':'наличие на складах', 'waste':'рекламу без выручки',
+         'low':'срок пополнения', 'ads':'расходы на рекламу', 'drop':'видимость карточки'}
+
+
+def risks(item):
+    key = item['main']
+    if key == 'empty' and 'drop' in item['signals']:
+        return ('Товар мог закончиться до конца дня и ограничить продажи', RISKS[key][1])
+    if key == 'low' and 'ads' in item['signals']:
+        return ('Реклама может ускорить расход небольшого запаса', RISKS[key][0])
+    return RISKS[key]
+
+
+def schema(cases):
     def obj(fields):
         return dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
-    phrase = dict(type='string', maxLength=120)
-    decision = obj(dict(rank=dict(type='integer', minimum=1, maximum=len(keys)),
-                        why=phrase, action=phrase))
-    return obj(dict(focus=phrase, items=obj({k: decision for k in keys})))
+    return obj({'items': obj({
+        key: obj(dict(rank=dict(type='integer', minimum=1, maximum=len(cases)),
+                      why=dict(type='string', enum=list(risks(item))),
+                      action=dict(type='string')))
+        for key, item in cases.items()})})
 
 
-def phrase(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[А-Яа-яЁё ,.—–«»?!-]{6,120}', value):
+def clean_action(value):
+    if not isinstance(value, str):
         return ''
-    if re.search(r'убыт|гарант|точно|отключ|останов|повыс|увелич|сниз|изменить|закупи|закажи|'
-                 r'парол|токен|перевести|удалить|миллион|тысяч|процент', value, re.I):
+    text = ' '.join(value.strip(' .').split())
+    if not re.fullmatch(r'[А-Яа-яЁё -]{12,100}', text) or len(text.split()) < 3:
         return ''
-    return value.strip(' .!?') if len(re.findall('[А-Яа-яЁё]+', value)) >= 2 else ''
+    if not re.match(r'^(проверить|сверить|сравнить|уточнить|оценить|посмотреть|сопоставить|'
+                    r'изучить|проанализировать|выяснить|проследить|запросить) ', text, re.I):
+        return ''
+    if re.search(r'убыт|гарант|отключ|останов|повыс|увелич|сниз|изменить|закупи|закажи|'
+                 r'парол|токен|перевести|удалить|миллион|тысяч|процент|выручк.{0,12}высок|'
+                 r'высок.{0,10}выручк|эффектив$| (и|с|по|в|на|для|из|от|к|или)$', text, re.I):
+        return ''
+    return text[0].upper() + text[1:]
 
 
-TOPICS = {
-    'empty': r'склад|остат|налич|доступ|постав|запас|товар|дефицит',
-    'low': r'склад|остат|налич|постав|запас|резерв|пополн|пути|товар|дефицит',
-    'waste': r'заказ|учёт|учет|реклам|отч[её]т|атрибуц|выруч|клик|расход|продаж',
-    'ads': r'реклам|расход|ставк|запрос|марж|клик|кампан|дрр',
-    'drop': r'цен|показ|карточ|выдач|видим|конвер|заказ|трафик|спрос|продаж',
-}
+def apply_rows(cases, rows):
+    actions = [clean_action(row.get('action')).lower() if isinstance(row, dict) else ''
+               for row in rows.values()]
+    accepted = 0
+    for key, item in cases.items():
+        row = rows[key]
+        if not isinstance(row, dict) or set(row) != {'rank', 'why', 'action'}:
+            continue
+        rank, why, action = row['rank'], row['why'], clean_action(row['action'])
+        if type(rank) != int or not 1 <= rank <= len(cases):
+            continue
+        if why not in risks(item) or not action or actions.count(action.lower()) > 1:
+            continue
+        if not re.search(TOPICS[item['main']], action, re.I):
+            continue
+        if item['main'] in ('drop', 'waste', 'ads') and re.search('склад|поставк|остатк', action, re.I):
+            continue
+        item.update(rank=rank, why=why, action=action+'.', ai=True)
+        accepted += 1
+    return accepted
 
 
 def advise(items, model):
     top = [i for i in items if i['main']][:5]
     if not model or not top:
-        return '', 'Правила'
+        return 'Правила'
     cases = {f'p{n}': item for n, item in enumerate(top, 1)}
     context = {'выручка магазина': sum(i['revenue'] for i in items),
                'реклама магазина': sum(i['ads'] for i in items),
                'всего товаров': len(items),
                'к проверке': sum(bool(i['main']) for i in items)}
     for key, i in cases.items():
-        context[key] = {'сигналы': list(i['signals'].values()), 'заказы': i['orders'],
+        context[key] = {'тема': TASKS[i['main']], 'варианты': risks(i),
+                        'сигналы': list(i['signals'].values()), 'заказы': i['orders'],
                         'остаток': i['stock'], 'выручка': i['revenue'], 'реклама': i['ads']}
     try:
         prompt = (ROOT / 'prompt.txt').read_text(encoding='utf8')
@@ -138,38 +198,24 @@ def advise(items, model):
         }, 120)
         data = json.loads(response['message']['content'])
         rows = data['items']
-        if (set(data) != {'focus', 'items'} or not isinstance(rows, dict)
+        if (set(data) != {'items'} or not isinstance(rows, dict)
                 or rows.keys() != cases.keys()):
             raise ValueError
-        focus = phrase(data['focus'])
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        return '', 'Правила · ответ Ollama недоступен или отклонён'
+        return 'Правила · ответ Ollama недоступен или отклонён'
 
-    accepted = 0
-    for key, item in cases.items():
-        row = rows[key]
-        if not isinstance(row, dict) or set(row) != {'rank', 'why', 'action'}:
-            continue
-        rank, why, action = row['rank'], phrase(row['why']), phrase(row['action'])
-        if type(rank) != int or not 1 <= rank <= len(top):
-            continue
-        if not why or not action or not re.search(TOPICS[item['main']], action, re.I):
-            continue
-        if not re.match(r'^(провер|свер|сравн|уточн|оцен|посмотр|сопостав|изуч|проанализ|выясн|прослед|запрос)', action, re.I):
-            continue
-        item.update(rank=rank, why=why, action=action+'.')
-        accepted += 1
+    accepted = apply_rows(cases, rows)
     if not accepted:
-        return '', 'Правила · рекомендации Ollama не прошли проверку'
-    return focus, f'Ollama · {model} · принято {accepted}/{len(top)}'
+        return 'Правила · рекомендации Ollama не прошли проверку'
+    return f'Ollama · {model} · принято {accepted}/{len(top)}'
 
 
 def compose(day, items, model=None):
     items.sort(key=priority)
     flagged = [i for i in items if i['main']]
     for n, item in enumerate(flagged, 1):
-        item.update(rank=n, why='', action=ACTIONS[item['main']])
-    focus, mode = advise(items, model)
+        item.update(rank=n, why=risks(item)[0] if model else '', ai=False, action=ACTIONS[item['main']])
+    mode = advise(items, model)
     # Отсутствие товара всегда срочнее остальных сигналов. При равенстве сохраняем порядок.
     flagged[:5] = sorted(flagged[:5], key=lambda i: (i['main'] != 'empty', i['rank']))
     items[:] = flagged + [i for i in items if not i['main']]
@@ -178,11 +224,16 @@ def compose(day, items, model=None):
     ratio = f'{100*ads/rev:.1f}%' if rev else 'нет выручки'
     lines = [f'Магазин · {day:%d.%m.%Y}   |   Проверить {len(flagged)} из {len(items)}'
              f'\nВыручка {rev} ₽ · Реклама {ads} ₽ · ДРР {ratio}']
-    if mode.startswith('Ollama'):
-        lines.append('Разбор ИИ' + (f' · {focus}.' if focus else ''))
+    if model and flagged:
+        tasks = list(dict.fromkeys(TASKS[i['main']] for i in flagged[:5]))
+        plan = 'Сначала проверить ' + tasks[0]
+        if len(tasks) > 1:
+            plan += ', затем ' + tasks[1]
+        lines.append(plan + '.')
     for n, i in enumerate(flagged[:5], 1):
         facts = ', '.join(i['signals'].values()).rstrip('.')
-        why = f"\nГипотеза · {i['why']}." if i['why'] else ''
+        label = 'Гипотеза ИИ' if i['ai'] else 'Гипотеза по правилам'
+        why = f"\n{label} · {i['why']}." if i['why'] else ''
         lines.append(f"{n}. {i['name']} · {i['sku']} — {facts}.{why}\n→ {i['action']}")
     if len(flagged) > 5:
         lines.append(f'Ещё {len(flagged)-5} поз. в локальном отчёте.')

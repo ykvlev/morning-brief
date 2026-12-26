@@ -59,19 +59,20 @@ class Checks(unittest.TestCase):
         for output in ['не JSON', '[0]', '{"choices":[1]}', '{"choices":[true,0,1,0]}',
                        '{"choices":[2,0,0,0]}', '{"choices":[0,0,0,0],"sales":999}']:
             post.return_value = {'message': {'content': output}}
-            self.assertEqual(b.compose(self.days[-1], self.items, 'local')[0], self.text)
+            self.assertIn('Правила', b.compose(self.days[-1], self.items, 'local')[1])
         post.side_effect = TimeoutError
-        self.assertEqual(b.compose(self.days[-1], self.items, 'local')[0], self.text)
+        self.assertIn('Правила', b.compose(self.days[-1], self.items, 'local')[1])
 
     def example(self):
-        return dict(focus='Сначала сверьте наличие и расходы на рекламу', items={
-            'p1': dict(rank=4, why='Дефицит мог ограничить продажи',
+        self.items.sort(key=b.priority)
+        return dict(items={
+            'p1': dict(rank=4, why=b.risks(self.items[0])[0],
                        action='Сверить время последней продажи с остатком на складе'),
-            'p2': dict(rank=2, why='Заказы могли попасть в отчёт с задержкой',
+            'p2': dict(rank=2, why=b.risks(self.items[1])[0],
                        action='Проверить время обновления отчёта'),
-            'p3': dict(rank=1, why='Реклама может ускорить исчерпание запаса',
+            'p3': dict(rank=1, why=b.risks(self.items[2])[0],
                        action='Уточнить срок поставки и остаток в резерве'),
-            'p4': dict(rank=3, why='Карточка могла потерять видимость',
+            'p4': dict(rank=3, why=b.risks(self.items[3])[0],
                        action='Сопоставить показы карточки и заказы')})
 
     def simulate(self, data):
@@ -81,13 +82,13 @@ class Checks(unittest.TestCase):
     def test_analysis(self):
         result, mode = self.simulate(self.example())
         self.assertIn('принято 4/4', mode)
-        self.assertIn('Сначала сверьте', result)
+        self.assertIn('Сначала проверить наличие на складах, затем срок пополнения', result)
         self.assertEqual(result.count('Гипотеза'), 4)
         self.assertEqual([x['sku'] for x in self.items[:4]], ['LAMP','MUG','VASE','TOWEL'])
         for line in self.text.splitlines():
             if line[:1].isdigit():
                 self.assertIn(line[3:], result)
-        self.assertIn('Дефицит мог', b.render(self.days, self.items, result, mode))
+        self.assertIn('Товар мог', b.render(self.days, self.items, result, mode))
         self.assertEqual(b.compose(self.days[-1], self.items)[0], self.text)
 
     def test_partial_fallback(self):
@@ -95,17 +96,16 @@ class Checks(unittest.TestCase):
                     'Проверить склад и отключить рекламу', None]:
             data = self.example()
             data['items']['p1']['action'] = bad
-            data['focus'] = 'Прибыль 999 ₽'
             result, mode = self.simulate(data)
             self.assertIn('принято 3/4', mode)
             self.assertIn('Сверить склад', result)
             self.assertNotIn('999', result)
-            self.assertNotIn('Дефицит мог', result)
+            self.assertEqual(result.count('Гипотеза по правилам'), 1)
 
     def test_wrong_products(self):
         data = self.example()
         data['items']['p6'] = data['items'].pop('p2')
-        self.assertEqual(self.simulate(data)[0], self.text)
+        self.assertIn('Правила', self.simulate(data)[1])
 
     def test_invalid_priorities(self):
         for rank in [True, -1, 5, '2']:
@@ -154,3 +154,27 @@ class Checks(unittest.TestCase):
         post.side_effect = [bot] + [{'result':[]}] * 16
         with self.assertRaisesRegex(ValueError, 'Код не найден'):
             b.find_chat('mock/')
+
+    def test_repeated_model_output(self):
+        data = self.example()
+        for row in data['items'].values():
+            row['action'] = 'Сверить время последней продажи с остатком по складам.'
+        result, mode = self.simulate(data)
+        self.assertIn('Правила', mode)
+        self.assertNotIn('время последней', result)
+        self.assertIn('Сверить атрибуцию', result)
+
+    def test_contradictory_revenue(self):
+        data = self.example()
+        data['items']['p2']['why'] = 'Заказы падают, но реклама и выручка остаются высокими'
+        result, mode = self.simulate(data)
+        self.assertIn('принято 3/4', mode)
+        self.assertNotIn('высокими', result)
+        self.assertIn('720 ₽ при нулевой выручке', result)
+
+    def test_store_claim_rejected(self):
+        data = self.example()
+        data['focus'] = 'Остаток товаров низкий, но не на складе'
+        result, mode = self.simulate(data)
+        self.assertIn('Правила', mode)
+        self.assertNotIn(data['focus'], result)
