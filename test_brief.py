@@ -78,7 +78,7 @@ class Checks(unittest.TestCase):
     def test_send(self, request, *_):
         updates = [{'message': {'text':'616263', 'chat':{'type':'private', 'id':42}}}]
         request.return_value.__enter__.return_value.read.side_effect = [
-            json.dumps({'result':updates}), '{"ok":true,"result":{"message_id":7}}']
+            '{"result":{"username":"demo"}}', json.dumps({'result':updates}), '{"ok":true,"result":{"message_id":7}}']
         self.assertIn('подтвердил', b.telegram(self.text))
         req = request.call_args.args[0]
         self.assertTrue(req.full_url.endswith('/sendMessage'))
@@ -89,3 +89,20 @@ class Checks(unittest.TestCase):
     def test_no_false_success(self, _):
         with self.assertRaises(RuntimeError):
             b.telegram(self.text)
+
+    @patch('brief.sleep')
+    @patch('brief.os.urandom', return_value=bytes.fromhex('002ef6'))
+    @patch('builtins.input', return_value='')
+    @patch('brief.post')
+    def test_chat_matching(self, post, *_):
+        bot = {'result':{'username':'demo'}}
+        def msg(chat):
+            return {'message':{'chat':{'id':chat,'type':'private'},'text':' 002EF6 '}}
+        post.side_effect = [bot, {'result':[]}, {'result':[msg(42), msg(42)]}]
+        self.assertEqual(b.find_chat('mock/'), 42)
+        post.side_effect = [bot, {'result':[msg(42), msg(43)]}]
+        with self.assertRaisesRegex(ValueError, 'разных чатах'):
+            b.find_chat('mock/')
+        post.side_effect = [bot] + [{'result':[]}] * 16
+        with self.assertRaisesRegex(ValueError, 'Код не найден'):
+            b.find_chat('mock/')

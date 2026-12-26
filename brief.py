@@ -4,6 +4,8 @@ import csv
 import json
 import os
 import re
+from time import sleep
+from urllib.error import HTTPError
 from collections import defaultdict
 from datetime import date
 from getpass import getpass
@@ -125,6 +127,26 @@ def compose(day, items, model=None):
     return '\n\n'.join(lines), mode
 
 
+def find_chat(url):
+    username = post(url+'getMe', {})['result']['username']
+    code = os.urandom(3).hex()
+    input(f'Откройте https://t.me/{username} и отправьте в личку только {code}\n'
+          'После отправки нажмите Enter. Поиск может занять около 30 секунд. ')
+    for attempt in range(16):
+        if attempt:
+            sleep(2)
+        updates = post(url+'getUpdates', {'limit': 100, 'timeout': 0})['result']
+        chats = {m['chat']['id'] for u in updates for m in [u.get('message', {})]
+                 if m.get('text', '').strip().lower() == code and m['chat']['type'] == 'private'}
+        if len(chats) > 1:
+            raise ValueError('Код найден в разных чатах. Перезапустите и используйте новый код.')
+        if chats:
+            return chats.pop()
+        if len(updates) == 100:
+            raise ValueError('Очередь заполнена. Укажите TELEGRAM_CHAT_ID или используйте отдельного бота.')
+    raise ValueError(f'Код не найден у @{username}. Проверьте адрес и повторите с новым кодом.')
+
+
 def telegram(text):
     token = os.getenv('TELEGRAM_BOT_TOKEN') or getpass('Токен бота (скрыт): ').strip()
     if not re.fullmatch(r'\d+:[\w-]+', token):
@@ -132,14 +154,14 @@ def telegram(text):
     url = f'https://api.telegram.org/bot{token}/'
     chat = os.getenv('TELEGRAM_CHAT_ID')
     if not chat:
-        code = os.urandom(3).hex()
-        input(f'Отправьте боту в личку код {code}, затем нажмите Enter ')
-        updates = post(url+'getUpdates', {'limit': 100, 'timeout': 0})
-        chats = [m['chat'] for u in updates['result'] for m in [u.get('message', {})]
-                 if m.get('text') == code and m['chat']['type'] == 'private']
-        if len(chats) != 1:
-            raise ValueError('Нет однозначного совпадения. Используйте нового бота или TELEGRAM_CHAT_ID.')
-        chat = chats[0]['id']
+        try:
+            chat = find_chat(url)
+        except HTTPError as error:
+            if error.code in (401, 404):
+                raise ValueError('Telegram не принял токен. Проверьте его в BotFather.') from None
+            if error.code == 409:
+                raise ValueError('Конфликт с другим подключением. Укажите TELEGRAM_CHAT_ID.') from None
+            raise
         if input(f'Отправить в личный чат {chat}? [да/нет] ').strip().lower() != 'да':
             return 'Отменено'
     data = post(url+'sendMessage', {'chat_id': chat, 'text': text})
